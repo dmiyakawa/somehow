@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="2 8 60 50">
+  <!-- an open book -->
+  <path d="M32 15c-6-5-16-6-27-4v40c11-2 21-1 27 4z" fill="#f3e6cf" stroke="#8a4b2a" stroke-width="4.5" stroke-linejoin="round"/>
+  <path d="M32 15c6-5 16-6 27-4v40c-11-2-21-1-27 4z" fill="#fffdf8" stroke="#8a4b2a" stroke-width="4.5" stroke-linejoin="round"/>
+  <path d="M32 15v40" stroke="#8a4b2a" stroke-width="4"/>
+  <path d="M12 23c5-1 10-.5 14 1M12 32c5-1 10-.5 14 1M38 24c4-1.5 9-2 14-1M38 33c4-1.5 9-2 14-1" stroke="#b98a5a" stroke-width="3.5" stroke-linecap="round" fill="none"/>
+</svg>
