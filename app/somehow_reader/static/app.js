@@ -49,7 +49,7 @@ function route() {
   document.querySelectorAll(".view").forEach((v) => (v.hidden = true));
   document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === view));
   if (view !== "reader") $("#player").hidden = true;
-  if (view === "search") { $("#view-search").hidden = false; }
+  if (view === "search") { $("#view-search").hidden = false; if (!B.inited) { B.inited = true; showTab("keyword"); } }
   else if (view === "settings") { $("#view-settings").hidden = false; loadSettingsView(); }
   else if (view === "reader" && arg) { $("#view-reader").hidden = false; $("#player").hidden = false; openReader(decodeURIComponent(arg)); }
   else { $("#view-library").hidden = false; loadLibrary(); }
@@ -114,48 +114,218 @@ $("#library-list").addEventListener("click", async (ev) => {
   }
 });
 
-// ------------------------------------------------------------ search
+// ------------------------------------------------------------ search & browse
 const currentSource = () => document.querySelector("input[name=source]:checked").value;
+const B = { tab: "keyword", lastQuery: null, offset: 0, aiSeen: [] };
+const KANA = ["あ", "か", "さ", "た", "な", "は", "ま", "や", "ら", "わ", "他"];
+
+function showTab(tab) {
+  const src = currentSource();
+  const btn = document.querySelector(`#browse-tabs button[data-tab="${tab}"]`);
+  if (!btn || (btn.dataset.src && btn.dataset.src !== src)) tab = "keyword";
+  B.tab = tab;
+  document.querySelectorAll("#browse-tabs button").forEach((b) => {
+    b.hidden = !!b.dataset.src && b.dataset.src !== src;
+    b.classList.toggle("active", b.dataset.tab === tab);
+  });
+  document.querySelectorAll(".tab-pane").forEach((p) => (p.hidden = p.dataset.pane !== tab));
+  clearResults();
+  if (tab === "persons") loadPersons();
+  if (tab === "ndc") loadNdc();
+  if (tab === "shelves") loadShelves();
+  if (tab === "ai") prepareAi();
+}
+$("#browse-tabs").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-tab]");
+  if (b) showTab(b.dataset.tab);
+});
 document.querySelectorAll("input[name=source]").forEach((r) => r.addEventListener("change", () => {
-  $("#search-lang").hidden = currentSource() !== "gutenberg";
-  $("#search-q").placeholder = currentSource() === "aozora" ? "作品名・著者名（ひらがな可）" : "Title, author or subject";
-  $("#search-results").innerHTML = "";
+  const src = currentSource();
+  $("#search-lang").hidden = src !== "gutenberg";
+  $("#search-q").placeholder = src === "aozora" ? "作品名・著者名（ひらがな可）" : "Title, author or subject";
+  $("#ai-results").innerHTML = "";
+  B.aiSeen = [];
+  showTab(B.tab);
   refreshStatus();
 }));
-$("#search-form").addEventListener("submit", async (ev) => {
+$("#search-lang").addEventListener("change", () => { if (B.tab === "shelves") loadShelves(); if (B.lastQuery) runQuery(B.lastQuery); });
+
+function kanaButtons(el, onPick) {
+  el.innerHTML = KANA.map((k) => `<button type="button" data-k="${k}">${k}</button>`).join("");
+  el.onclick = (ev) => {
+    const b = ev.target.closest("button[data-k]");
+    if (!b) return;
+    el.querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
+    onPick(b.dataset.k);
+  };
+}
+kanaButtons($("#person-rows"), (k) => { B.personRow = k; loadPersons(); });
+kanaButtons($("#title-rows"), (k) => runQuery({ initial: k }, `作品名：${k}行`));
+$("#person-translators").addEventListener("change", () => loadPersons());
+
+async function loadPersons() {
+  const k = B.personRow || "あ";
+  if (!B.personRow) $("#person-rows button").classList.add("active");
+  const role = $("#person-translators").checked ? "翻訳者" : "著者";
+  $("#person-list").innerHTML = `<li class="muted">読み込んでいます…</li>`;
+  const persons = await api(`/api/browse/aozora/persons?initial=${encodeURIComponent(k)}&role=${encodeURIComponent(role)}`);
+  $("#person-list").innerHTML = persons.map((p) => {
+    const life = p.born || p.died ? ` <span class="n">${esc(p.born)}–${esc(p.died)}</span>` : "";
+    return `<li><a href="#" data-person="${esc(p.name)}">${esc(p.name)}<span class="n">${p.count}</span>${life}</a></li>`;
+  }).join("") || `<li class="muted">いません</li>`;
+}
+$("#person-list").addEventListener("click", (ev) => {
+  const a = ev.target.closest("a[data-person]");
+  if (!a) return;
   ev.preventDefault();
+  $("#person-list").querySelectorAll("li").forEach((li) => li.classList.toggle("active", li.contains(a)));
+  runQuery({ person: a.dataset.person }, `${a.dataset.person} の作品`);
+});
+
+async function loadNdc() {
+  const list = await api("/api/browse/aozora/ndc");
+  $("#ndc-list").innerHTML = list.map((c) =>
+    `<li><a href="#" data-ndc="${esc(c.code)}">${esc(c.code)} ${esc(c.label)}<span class="n">${c.count}</span></a></li>`).join("");
+}
+$("#ndc-list").addEventListener("click", (ev) => {
+  const a = ev.target.closest("a[data-ndc]");
+  if (!a) return;
+  ev.preventDefault();
+  $("#ndc-list").querySelectorAll("li").forEach((li) => li.classList.toggle("active", li.contains(a)));
+  runQuery({ ndc: a.dataset.ndc }, `分類 ${a.textContent.replace(/\d+$/, "")}`);
+});
+
+let SHELVES = [];
+async function loadShelves() {
+  $("#shelf-list").innerHTML = `<li class="muted">読み込んでいます…</li>`;
+  SHELVES = await api(`/api/browse/gutenberg/shelves?lang=${$("#search-lang").value}`);
+  renderShelves();
+}
+function renderShelves() {
+  const f = $("#shelf-filter").value.toLowerCase();
+  $("#shelf-list").innerHTML = SHELVES.filter((x) => !f || x.name.toLowerCase().includes(f)).map((x) =>
+    `<li><a href="#" data-shelf="${esc(x.name)}">${esc(x.name)}<span class="n">${x.count}</span></a></li>`).join("");
+}
+$("#shelf-filter").addEventListener("input", renderShelves);
+$("#shelf-list").addEventListener("click", (ev) => {
+  const a = ev.target.closest("a[data-shelf]");
+  if (!a) return;
+  ev.preventDefault();
+  $("#shelf-list").querySelectorAll("li").forEach((li) => li.classList.toggle("active", li.contains(a)));
+  runQuery({ shelf: a.dataset.shelf }, `書棚：${a.dataset.shelf}`);
+});
+
+function clearResults() {
+  B.lastQuery = null;
+  $("#search-results").innerHTML = "";
+  $("#results-title").hidden = true;
+  $("#search-count").textContent = "";
+  $("#search-more").hidden = true;
+}
+
+function resultRow(src, r) {
+  const role = r.role && r.role !== "著者" ? `<span class="badge">${esc(r.role)}</span>` : "";
+  const card = r.card_url ? ` <a class="small" href="${esc(r.card_url)}" target="_blank" rel="noreferrer">図書カード</a>` : "";
+  const extra = src === "gutenberg" && r.bookshelves ? `<div class="muted small">${esc(r.bookshelves.split(";").slice(0, 3).join(" / "))}</div>` : "";
+  return `<tr>
+    <td>${esc(r.title)}${card}${extra}</td>
+    <td>${esc(r.author)}${role}${r.others ? `<div class="muted small">${esc(r.others)}</div>` : ""}</td>
+    <td class="muted small">${esc(r.kana_type || r.lang || "")}</td>
+    <td class="act"><button data-src="${src}" data-id="${esc(r.work_id)}">読む</button></td>
+  </tr>`;
+}
+
+async function runQuery(params, title, append = false) {
   const src = currentSource();
-  const q = $("#search-q").value;
-  const lang = src === "gutenberg" ? $("#search-lang").value : "";
-  $("#search-results").innerHTML = `<tr><td class="muted">検索しています…</td></tr>`;
+  if (!append) { B.offset = 0; B.lastQuery = params; B.lastTitle = title; }
+  const qs = new URLSearchParams({ source: src, offset: B.offset, limit: 100, ...params });
+  if (src === "gutenberg") qs.set("lang", $("#search-lang").value);
+  if (!append) $("#search-results").innerHTML = `<tr><td class="muted">読み込んでいます…</td></tr>`;
   try {
-    const res = await api(`/api/search?source=${src}&q=${encodeURIComponent(q)}&lang=${lang}`);
+    const res = await api("/api/search?" + qs);
+    const html = res.results.map((r) => resultRow(src, r)).join("");
+    if (append) $("#search-results").insertAdjacentHTML("beforeend", html);
+    else $("#search-results").innerHTML = html || `<tr><td class="muted">見つかりませんでした</td></tr>`;
+    B.offset = res.offset + res.results.length;
+    $("#results-title").hidden = !B.lastTitle;
+    $("#results-title").textContent = B.lastTitle || "";
+    $("#search-count").textContent = res.total ? `${res.total.toLocaleString()} 件中 ${B.offset.toLocaleString()} 件を表示` : "";
     $("#search-more").hidden = !res.more;
-    $("#search-results").innerHTML = res.results.length
-      ? res.results.map((r) => `<tr>
-          <td>${esc(r.title)}${r.card_url ? ` <a class="small" href="${esc(r.card_url)}" target="_blank" rel="noreferrer">図書カード</a>` : ""}</td>
-          <td>${esc(r.author)}${r.others ? `<div class="muted small">${esc(r.others)}</div>` : ""}</td>
-          <td class="muted small">${esc(r.kana_type || r.lang || "")}</td>
-          <td class="act"><button data-src="${src}" data-id="${esc(r.work_id)}">読む</button></td>
-        </tr>`).join("")
-      : `<tr><td class="muted">見つかりませんでした</td></tr>`;
     refreshStatus();
   } catch (e) {
     $("#search-results").innerHTML = `<tr><td class="msg err">${esc(e.message)}</td></tr>`;
   }
+}
+$("#search-more").addEventListener("click", () => B.lastQuery && runQuery(B.lastQuery, B.lastTitle, true));
+$("#search-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  runQuery({ q: $("#search-q").value }, "");
 });
-$("#search-results").addEventListener("click", async (ev) => {
-  const b = ev.target.closest("button[data-id]");
-  if (!b) return;
-  b.disabled = true;
-  b.textContent = "取得中…";
+
+async function importAndOpen(btn, src, id) {
+  btn.disabled = true;
+  btn.textContent = "取得中…";
   try {
-    const w = await api("/api/works", { method: "POST", json: { source: b.dataset.src, source_id: b.dataset.id } });
+    const w = await api("/api/works", { method: "POST", json: { source: src, source_id: id } });
     location.hash = "#/reader/" + encodeURIComponent(w.id);
   } catch (e) {
-    b.textContent = "失敗";
+    btn.textContent = "失敗";
     alert(e.message);
   }
+}
+$("#search-results").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-id]");
+  if (b) importAndOpen(b, b.dataset.src, b.dataset.id);
+});
+
+// AI recommendations
+async function ensureModels() {
+  if (MODELS) return;
+  try { MODELS = await api("/api/llm/models"); } catch { MODELS = []; }
+  const suggested = STATUS?.llm?.suggested_models || [];
+  const ordered = [...suggested.map((id) => MODELS.find((m) => m.id === id) || { id }), ...MODELS.filter((m) => !suggested.includes(m.id))];
+  $("#cv-models").innerHTML = ordered.map((m) => `<option value="${esc(m.id)}">${m.prompt_per_m !== undefined ? `$${m.prompt_per_m.toFixed(2)} / $${m.completion_per_m.toFixed(2)} per 1M` : ""}</option>`).join("");
+}
+function prepareAi() {
+  $("#ai-model").value = settings.model || STATUS?.llm?.default_model || "";
+  ensureModels();
+  if (!STATUS?.llm?.configured) $("#ai-info").innerHTML = `<span class="msg err">OPENROUTER_API_KEY が設定されていません</span>`;
+}
+async function askAi(more) {
+  const src = currentSource();
+  const request = $("#ai-request").value.trim();
+  if (!request) return;
+  saveSetting("model", $("#ai-model").value);
+  if (!more) { B.aiSeen = []; $("#ai-results").innerHTML = ""; }
+  $("#ai-submit").disabled = $("#ai-more").disabled = true;
+  $("#ai-info").textContent = "考えています…（数十秒かかることがあります）";
+  try {
+    const res = await api("/api/recommend", { method: "POST", json: { source: src, request, model: $("#ai-model").value, exclude: B.aiSeen } });
+    for (const it of [...res.found, ...res.missing]) B.aiSeen.push(it.title);
+    const html = res.found.map((it) => {
+      const [first, ...others] = it.matches;
+      const alt = others.length ? `<span class="muted small">（ほかの版: ${others.map((m) => `<a href="#" data-src="${src}" data-id="${esc(m.work_id)}">${esc(m.kana_type || m.lang || m.work_id)}</a>`).join("、")}）</span>` : "";
+      return `<li>
+        <div><strong>${esc(first.title)}</strong> — ${esc(first.author)} <span class="badge">${esc(first.kana_type || first.lang || "")}</span>
+          <button data-src="${src}" data-id="${esc(first.work_id)}">読む</button> ${alt}</div>
+        <div class="reason">${esc(it.reason)}</div>
+      </li>`;
+    }).join("") + (res.missing.length ? `<li class="missing small">カタログで見つからなかった提案: ${res.missing.map((m) => esc(`${m.title}（${m.author}）`)).join("、")}</li>` : "");
+    $("#ai-results").insertAdjacentHTML("beforeend", html);
+    $("#ai-info").textContent = `${res.found.length} 件見つかりました` + (res.cost ? `（費用 $${Number(res.cost).toFixed(4)}）` : "");
+    $("#ai-more").hidden = false;
+  } catch (e) {
+    $("#ai-info").innerHTML = `<span class="msg err">${esc(e.message)}</span>`;
+  }
+  $("#ai-submit").disabled = $("#ai-more").disabled = false;
+}
+$("#ai-form").addEventListener("submit", (ev) => { ev.preventDefault(); askAi(false); });
+$("#ai-more").addEventListener("click", () => askAi(true));
+$("#ai-results").addEventListener("click", (ev) => {
+  const el = ev.target.closest("[data-id]");
+  if (!el) return;
+  ev.preventDefault();
+  importAndOpen(el, el.dataset.src, el.dataset.id);
 });
 
 // ------------------------------------------------------------ settings & voices
@@ -171,7 +341,27 @@ async function loadVoices() {
     <strong>${esc(v.name)}</strong><span class="cap">${esc(v.caption || "（アップロード）")}</span>
     <button data-act="play">見本</button><button data-act="del">削除</button></li>`).join("");
 }
+async function loadPronAll() {
+  const all = await api("/api/pron");
+  $("#pron-all").innerHTML = all.length ? `<tr><th>表記</th><th>読み</th><th>範囲</th><th></th></tr>` + all.map((p) => `<tr>
+      <td>${esc(p.surface)}</td><td>${esc(p.reading)}</td><td class="muted">${p.work_id ? esc(p.title || p.work_id) : "すべての作品"}</td>
+      <td class="act"><button data-del="${p.id}">削除</button></td></tr>`).join("") : "";
+}
+$("#pron-all").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button[data-del]");
+  if (!b) return;
+  await api(`/api/pron/${b.dataset.del}`, { method: "DELETE" });
+  loadPronAll();
+});
+$("#pron-global").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  await api("/api/pron", { method: "POST", json: { work_id: "", surface: $("#pg-surface").value, reading: $("#pg-reading").value } });
+  $("#pg-surface").value = $("#pg-reading").value = "";
+  loadPronAll();
+});
+
 function loadSettingsView() {
+  loadPronAll();
   $("#set-caption").value = settings.caption;
   $("#set-steps").value = settings.steps;
   $("#set-seed").value = settings.seed;
@@ -231,7 +421,15 @@ const R = { work: null, view: "original", doc: null, sents: [], pollTimer: null 
 
 async function openReader(workId) {
   player.stop();
-  R.work = await api("/api/works/" + encodeURIComponent(workId));
+  const token = (R.openToken = (R.openToken || 0) + 1);
+  $("#r-text").innerHTML = "";
+  $("#r-title").textContent = $("#r-author").textContent = "";
+  $("#r-progress").hidden = true;
+  R.sents = [];
+  const work = await api("/api/works/" + encodeURIComponent(workId));
+  if (token !== R.openToken) return; // another work was opened meanwhile
+  R.work = work;
+  await loadPron();
   $("#r-title").textContent = R.work.title;
   $("#r-author").textContent = R.work.author;
   applyTextStyle();
@@ -240,6 +438,7 @@ async function openReader(workId) {
   R.view = R.work.variants.some((v) => "v" + v.id === pos.view) ? pos.view : "original";
   fillViewSelect();
   await loadDoc();
+  if (token !== R.openToken) return;
   player.setCurrent(Math.min(pos.sentence || 0, Math.max(0, R.sents.length - 1)), true);
 }
 
@@ -258,7 +457,10 @@ function rubyForSpeech() {
 
 async function loadDoc() {
   const q = R.view === "original" ? "" : "?variant=" + R.view.slice(1);
-  R.doc = await api(`/api/works/${encodeURIComponent(R.work.id)}/doc${q}`);
+  const workId = R.work.id;
+  const doc = await api(`/api/works/${encodeURIComponent(workId)}/doc${q}`);
+  if (R.work.id !== workId) return;
+  R.doc = doc;
   renderDoc();
   updateProgress();
 }
@@ -365,6 +567,183 @@ $("#r-text").addEventListener("click", (ev) => {
   if (s) player.playFrom(Number(s.dataset.i));
 });
 
+// ------------------------------------------------------------ table of contents
+$("#r-toc").addEventListener("click", () => {
+  const items = [];
+  R.doc.blocks.forEach((b) => {
+    if (b.kind !== "h") return;
+    const first = b.sents.find((x) => x.i !== null);
+    let i = first ? first.i : null;
+    if (i === null) return;
+    items.push({ i, level: b.level, text: b.sents.map((x) => x.plain).join(" ") });
+  });
+  $("#toc-list").innerHTML = items.map((it) =>
+    `<li class="l${Math.min(it.level, 3)}"><a href="#" data-i="${it.i}">${esc(it.text)}</a></li>`).join("");
+  $("#toc-empty").hidden = items.length > 0;
+  $("#toc-dialog").showModal();
+});
+$("#toc-list").addEventListener("click", (ev) => {
+  const a = ev.target.closest("a[data-i]");
+  if (!a) return;
+  ev.preventDefault();
+  $("#toc-dialog").close();
+  const i = Number(a.dataset.i);
+  if (player.playing) player.playFrom(i); else player.setCurrent(i, true);
+});
+
+// ------------------------------------------------------------ reading corrections
+R.pron = [];
+async function loadPron() {
+  R.pron = await api(`/api/pron?work_id=${encodeURIComponent(R.work.id)}`);
+}
+// Replace surfaces with readings, longest first; entries of this work win over global ones.
+function applyPron(text, extra) {
+  const map = new Map();
+  for (const p of R.pron) if (!p.work_id) map.set(p.surface, p.reading);
+  for (const p of R.pron) if (p.work_id) map.set(p.surface, p.reading);
+  if (extra) map.set(extra.surface, extra.reading);
+  const keys = [...map.keys()].filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!keys.length || !text) return text;
+  const re = new RegExp(keys.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+  return text.replace(re, (m) => map.get(m));
+}
+
+const PR = { i: -1 };
+function selectionText() {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return "";
+  const frag = sel.getRangeAt(0).cloneContents();
+  frag.querySelectorAll("rt, rp").forEach((e) => e.remove());
+  return frag.textContent.replace(/\s+/g, "").trim();
+}
+function sentenceOfSelection() {
+  const sel = window.getSelection();
+  const node = sel?.anchorNode;
+  const el = node && (node.nodeType === 1 ? node : node.parentElement)?.closest(".s");
+  return el ? Number(el.dataset.i) : player.cur;
+}
+document.addEventListener("selectionchange", () => {
+  const btn = $("#sel-pron");
+  const t = selectionText();
+  const sel = window.getSelection();
+  const inText = sel?.anchorNode && $("#r-text").contains(sel.anchorNode);
+  if (!t || !inText || t.length > 30 || $("#view-reader").hidden) { btn.hidden = true; return; }
+  const r = sel.getRangeAt(0).getBoundingClientRect();
+  btn.style.left = `${r.left + window.scrollX}px`;
+  btn.style.top = `${r.bottom + window.scrollY + 6}px`;
+  btn.hidden = false;
+});
+$("#sel-pron").addEventListener("mousedown", (ev) => ev.preventDefault()); // keep the selection
+$("#sel-pron").addEventListener("click", () => {
+  const surface = selectionText();
+  openPronDialog(sentenceOfSelection(), surface);
+  $("#sel-pron").hidden = true;
+});
+$("#p-pron").addEventListener("click", () => openPronDialog(Math.max(0, player.cur), ""));
+
+function rubyReadingFor(i, surface) {
+  // if the selection is exactly a ruby base in this sentence, offer its ruby as the reading
+  const el = document.querySelector(`#r-text .s[data-i="${i}"]`);
+  for (const rb of el ? el.querySelectorAll("ruby") : []) {
+    const base = [...rb.childNodes].filter((n) => n.nodeName !== "RT").map((n) => n.textContent).join("");
+    if (base === surface) return rb.querySelector("rt")?.textContent || "";
+  }
+  return "";
+}
+
+function pendingPron() {
+  const surface = $("#pr-surface").value.trim(), reading = $("#pr-reading").value.trim();
+  return surface && reading ? { surface, reading } : null;
+}
+function renderPronPreview() {
+  const base = R.sents[PR.i] ? (rubyForSpeech() ? R.sents[PR.i].reading : R.sents[PR.i].plain) : "";
+  const p = pendingPron();
+  const out = applyPron(base, p);
+  $("#pr-sentence").innerHTML = p && p.reading ? esc(out).split(esc(p.reading)).join(`<mark>${esc(p.reading)}</mark>`) : esc(out);
+}
+function renderPronList() {
+  $("#pr-list").innerHTML = R.pron.map((p) => `<li data-id="${p.id}">
+      <span class="info">${esc(p.surface)} → ${esc(p.reading)} <span class="badge">${p.work_id ? "この作品" : "すべて"}</span></span>
+      <button type="button" data-act="del">削除</button></li>`).join("") || `<li class="muted">まだありません</li>`;
+}
+function openPronDialog(i, surface) {
+  PR.i = i;
+  $("#pr-surface").value = surface;
+  $("#pr-reading").value = surface ? rubyReadingFor(i, surface) : "";
+  $("#pr-msg").textContent = "";
+  $("#pr-suggestions").innerHTML = "";
+  renderPronPreview();
+  renderPronList();
+  $("#pron-dialog").showModal();
+  (surface ? $("#pr-reading") : $("#pr-surface")).focus();
+}
+$("#pr-surface").addEventListener("input", renderPronPreview);
+$("#pr-reading").addEventListener("input", renderPronPreview);
+$("#pr-listen").addEventListener("click", async () => {
+  const s = R.sents[PR.i];
+  if (!s) return;
+  const text = applyPron(rubyForSpeech() ? s.reading : s.plain, pendingPron());
+  $("#pr-msg").textContent = "合成しています…";
+  try {
+    const r = await api("/api/tts", { method: "POST", json: { ...player.params(), text } });
+    const url = URL.createObjectURL(await r.blob());
+    player.pause();
+    const a = new Audio(url);
+    a.playbackRate = settings.rate;
+    a.play();
+    a.onended = () => URL.revokeObjectURL(url);
+    $("#pr-msg").textContent = "";
+  } catch (e) { $("#pr-msg").textContent = e.message; }
+});
+async function savePron(surface, reading, scope) {
+  await api("/api/pron", { method: "POST", json: { work_id: scope === "work" ? R.work.id : "", surface, reading } });
+  await loadPron();
+  renderPronList();
+  renderPronPreview();
+}
+$("#pr-save").addEventListener("click", async () => {
+  const p = pendingPron();
+  if (!p) { $("#pr-msg").textContent = "表記と読みを入れてください"; return; }
+  try {
+    await savePron(p.surface, p.reading, $("#pr-scope").value);
+    $("#pr-msg").textContent = "登録しました";
+  } catch (e) { $("#pr-msg").textContent = e.message; }
+});
+$("#pr-list").addEventListener("click", async (ev) => {
+  const li = ev.target.closest("li[data-id]");
+  if (!li || ev.target.dataset.act !== "del") return;
+  await api(`/api/pron/${li.dataset.id}`, { method: "DELETE" });
+  await loadPron();
+  renderPronList();
+  renderPronPreview();
+});
+$("#pr-suggest").addEventListener("click", async () => {
+  const s = R.sents[PR.i];
+  if (!s) return;
+  // the whole paragraph gives the model some context
+  const block = R.doc.blocks[s.block];
+  const text = block.sents.map((x) => x.plain).join("");
+  $("#pr-suggestions").innerHTML = `<li class="muted">調べています…</li>`;
+  try {
+    const res = await api("/api/pron/suggest", { method: "POST", json: { text, model: settings.model || STATUS?.llm?.default_model } });
+    const known = new Set(R.pron.map((p) => p.surface));
+    $("#pr-suggestions").innerHTML = res.items.map((it) => `<li>
+        <span class="info">${esc(it.surface)} → <strong>${esc(it.reading)}</strong> <span class="muted small">${esc(it.note)}</span></span>
+        ${known.has(it.surface) ? `<span class="muted small">登録済み</span>` : `<button type="button" data-s="${esc(it.surface)}" data-r="${esc(it.reading)}">使う</button>`}
+      </li>`).join("") || `<li class="muted">気になる語は見つかりませんでした</li>`;
+    if (res.cost) $("#pr-msg").textContent = `費用 $${Number(res.cost).toFixed(4)}`;
+  } catch (e) {
+    $("#pr-suggestions").innerHTML = `<li class="msg err">${esc(e.message)}</li>`;
+  }
+});
+$("#pr-suggestions").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-s]");
+  if (!b) return;
+  $("#pr-surface").value = b.dataset.s;
+  $("#pr-reading").value = b.dataset.r;
+  renderPronPreview();
+});
+
 function scrollToSentence(el) {
   const box = $("#r-text");
   if (box.classList.contains("vertical")) {
@@ -396,7 +775,7 @@ const player = {
   text(i) {
     const s = R.sents[i];
     if (!s) return "";
-    return rubyForSpeech() ? s.reading : s.plain;
+    return applyPron(rubyForSpeech() ? s.reading : s.plain);
   },
   fetch(i) {
     const text = this.text(i);
@@ -550,12 +929,7 @@ async function openConvertDialog() {
   $("#cv-mode").innerHTML = Object.entries(modes).map(([k, m]) => `<option value="${k}">${esc(m.label)}</option>`).join("");
   $("#cv-mode").value = R.work.lang === "ja" ? "modern" : "translate";
   $("#cv-model").value = settings.model || STATUS?.llm?.default_model || "";
-  if (!MODELS) {
-    try { MODELS = await api("/api/llm/models"); } catch { MODELS = []; }
-    const suggested = STATUS?.llm?.suggested_models || [];
-    const ordered = [...suggested.map((id) => MODELS.find((m) => m.id === id) || { id }), ...MODELS.filter((m) => !suggested.includes(m.id))];
-    $("#cv-models").innerHTML = ordered.map((m) => `<option value="${esc(m.id)}">${m.prompt_per_m !== undefined ? `$${m.prompt_per_m.toFixed(2)} / $${m.completion_per_m.toFixed(2)} per 1M` : ""}</option>`).join("");
-  }
+  await ensureModels();
   renderVariantList();
   updateEstimate();
   if (!STATUS?.llm?.configured) $("#cv-estimate").innerHTML = `<span class="msg err">OPENROUTER_API_KEY が設定されていません。.env に設定してから再起動してください。</span>`;

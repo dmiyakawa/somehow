@@ -112,14 +112,20 @@ async def refresh_catalog(source: str) -> int:
         if source == "aozora":
             r = await http.get(aozora.CATALOG_URL)
             r.raise_for_status()
-            rows = await asyncio.to_thread(aozora.parse_catalog, r.content)
-            db.replace_catalog("aozora_catalog", "aozora", rows)
-        else:
-            r = await http.get(gutenberg.CATALOG_URL)
-            r.raise_for_status()
-            rows = await asyncio.to_thread(gutenberg.parse_catalog, r.content)
-            db.replace_catalog("gutenberg_catalog", "gutenberg", rows)
+            works, persons = await asyncio.to_thread(aozora.parse_catalog, r.content)
+            db.replace_catalog("aozora", {"aozora_catalog": works, "aozora_persons": persons})
+            return len(works)
+        r = await http.get(gutenberg.CATALOG_URL)
+        r.raise_for_status()
+        rows = await asyncio.to_thread(gutenberg.parse_catalog, r.content)
+        db.replace_catalog("gutenberg", {"gutenberg_catalog": rows})
         return len(rows)
+
+
+async def ensure_catalog(source: str) -> None:
+    _check_source(source)
+    if not db.one("SELECT 1 FROM catalog_meta WHERE source=?", (source,)):
+        await refresh_catalog(source)
 
 
 def _check_source(source: str) -> None:
@@ -134,19 +140,40 @@ async def catalog_refresh(source: str) -> dict:
 
 
 @app.get("/api/search")
-async def search(source: str, q: str = "", lang: str = "", limit: int = 100) -> dict:
-    _check_source(source)
-    if not db.one("SELECT 1 FROM catalog_meta WHERE source=?", (source,)):
-        await refresh_catalog(source)
+async def search(
+    source: str,
+    q: str = "",
+    lang: str = "",
+    ndc: str = "",
+    shelf: str = "",
+    person: str = "",
+    initial: str = "",
+    offset: int = 0,
+    limit: int = 100,
+) -> dict:
+    """Keyword search and the browse lists (by NDC, bookshelf, person, initial of the title)."""
+    await ensure_catalog(source)
     limit = max(1, min(limit, 500))
+    offset = max(0, offset)
     terms = [t for t in re.split(r"\s+", q.strip()) if t]
     where, params = [], []
     if source == "aozora":
         for t in terms:
             where.append("(title LIKE ? OR author LIKE ? OR title_yomi LIKE ? OR author_yomi LIKE ?)")
             params += [f"%{t}%"] * 2 + [f"%{aozora.to_hiragana(t)}%"] * 2
+        if ndc:
+            # codes are space separated, e.g. "NDC 913" or "NDC K913 914"
+            where.append("(' ' || ndc || ' ') LIKE ?")
+            params.append(f"% {ndc} %")
+        if person:
+            where.append("work_id IN (SELECT work_id FROM aozora_persons WHERE name = ?)")
+            params.append(person)
+        if initial:
+            chars = aozora.KANA_ROWS.get(initial, initial)
+            where.append("substr(title_yomi, 1, 1) IN (%s)" % ",".join("?" * len(chars)))
+            params += list(chars)
         sql = "SELECT * FROM aozora_catalog"
-        order = " ORDER BY author_yomi, title_yomi"
+        order = " ORDER BY title_yomi, work_id" if (initial or person) else " ORDER BY author_yomi, title_yomi"
     else:
         for t in terms:
             where.append("(title LIKE ? OR author LIKE ? OR subjects LIKE ?)")
@@ -154,12 +181,125 @@ async def search(source: str, q: str = "", lang: str = "", limit: int = 100) -> 
         if lang:
             where.append("lang = ?")
             params.append(lang)
+        if shelf:
+            where.append("('; ' || bookshelves || ';') LIKE ?")
+            params.append(f"%; {shelf};%")
         sql = "SELECT * FROM gutenberg_catalog"
         order = " ORDER BY CAST(work_id AS INTEGER)"
     if where:
         sql += " WHERE " + " AND ".join(where)
-    rows = db.query(sql + order + f" LIMIT {limit + 1}", tuple(params))
-    return {"results": rows[:limit], "more": len(rows) > limit}
+    total = db.one(sql.replace("SELECT *", "SELECT COUNT(*) AS n", 1), tuple(params))["n"]
+    rows = db.query(sql + order + f" LIMIT {limit} OFFSET {offset}", tuple(params))
+    if person and source == "aozora":
+        roles = {
+            r["work_id"]: r["role"]
+            for r in db.query("SELECT work_id, role FROM aozora_persons WHERE name=?", (person,))
+        }
+        for r in rows:
+            r["role"] = roles.get(r["work_id"], "")
+    return {"results": rows, "total": total, "offset": offset, "more": offset + len(rows) < total}
+
+
+@app.get("/api/browse/aozora/persons")
+async def browse_persons(initial: str = "あ", role: str = "著者") -> list[dict]:
+    """Persons whose reading starts with a kana row (あ, か, ...; 他 for the rest)."""
+    await ensure_catalog("aozora")
+    if initial in aozora.KANA_ROWS:
+        chars = list(aozora.KANA_ROWS[initial])
+        cond = "substr(yomi, 1, 1) IN (%s)" % ",".join("?" * len(chars))
+    else:
+        chars = [c for row in aozora.KANA_ROWS.values() for c in row]
+        cond = "substr(yomi, 1, 1) NOT IN (%s)" % ",".join("?" * len(chars))
+    return db.query(
+        f"SELECT name, yomi, MAX(born) AS born, MAX(died) AS died, COUNT(DISTINCT work_id) AS count"
+        f" FROM aozora_persons WHERE role = ? AND {cond} GROUP BY name, yomi ORDER BY yomi",
+        (role, *chars),
+    )
+
+
+@app.get("/api/browse/aozora/ndc")
+async def browse_ndc() -> list[dict]:
+    await ensure_catalog("aozora")
+    counts: dict[str, int] = {}
+    for r in db.query("SELECT ndc FROM aozora_catalog"):
+        for code in re.findall(r"K?\d{3}", r["ndc"] or ""):
+            counts[code] = counts.get(code, 0) + 1
+    out = [{"code": c, "label": aozora.ndc_label(c), "count": n} for c, n in counts.items() if n >= 3]
+    out.sort(key=lambda x: (x["code"].startswith("K"), x["code"].lstrip("K")))
+    return out
+
+
+@app.get("/api/browse/gutenberg/shelves")
+async def browse_shelves(lang: str = "") -> list[dict]:
+    await ensure_catalog("gutenberg")
+    counts: dict[str, int] = {}
+    sql = "SELECT bookshelves FROM gutenberg_catalog"
+    params: tuple = ()
+    if lang:
+        sql += " WHERE lang = ?"
+        params = (lang,)
+    for r in db.query(sql, params):
+        for b in (r["bookshelves"] or "").split(";"):
+            b = b.strip()
+            if b:
+                counts[b] = counts.get(b, 0) + 1
+    return sorted(({"name": k, "count": v} for k, v in counts.items()), key=lambda x: x["name"])
+
+
+class RecommendBody(BaseModel):
+    source: str
+    request: str = Field(min_length=1, max_length=2000)
+    model: str = Field(min_length=1, max_length=200)
+    exclude: list[str] = Field(default_factory=list, max_length=100)
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[\s　「」『』・,.，．:：;；'\"’”“()（）\-—]", "", s or "").lower()
+
+
+def _match_recommendation(source: str, item: dict) -> list[dict]:
+    """Find catalog rows for an LLM suggestion; titles must match, authors must overlap."""
+    title = item["title"]
+    if source == "aozora":
+        yomi = aozora.to_hiragana(_norm(item.get("yomi", "")))
+        rows = db.query(
+            "SELECT * FROM aozora_catalog WHERE title LIKE ? OR (? != '' AND title_yomi = ?) LIMIT 50",
+            (f"%{title.strip()}%", yomi, yomi),
+        )
+        nt = _norm(title)
+        # the same title, or the same reading written differently (団栗 / どんぐり, むじな / 貉)
+        rows = [r for r in rows if _norm(r["title"]).startswith(nt) or (yomi and r["title_yomi"] == yomi)]
+        na = _norm(item["author"])
+        if na:
+            rows = [r for r in rows if na in _norm(r["author"] + r["others"]) or _norm(r["author"])[:2] in na]
+        pref = {"新字新仮名": 0, "新字旧仮名": 1, "旧字新仮名": 2, "旧字旧仮名": 3}
+        rows.sort(key=lambda r: (pref.get(r["kana_type"], 9), len(r["title"])))
+    else:
+        rows = db.query(
+            "SELECT * FROM gutenberg_catalog WHERE title LIKE ? LIMIT 80", (f"%{title.strip()}%",)
+        )
+        surname = (item["author"].split() or [""])[-1].lower()
+        if surname:
+            rows = [r for r in rows if surname in r["author"].lower()]
+        nt = _norm(title)
+        rows.sort(key=lambda r: (not _norm(r["title"]).startswith(nt), r["lang"] != "en", int(r["work_id"])))
+    return rows[:3]
+
+
+@app.post("/api/recommend")
+async def recommend(body: RecommendBody) -> dict:
+    await ensure_catalog(body.source)
+    if not settings.openrouter_api_key:
+        raise HTTPException(400, "OPENROUTER_API_KEY が設定されていません")
+    try:
+        items, usage = await llm.recommend(body.source, body.request, body.model, body.exclude)
+    except llm.LLMError as e:
+        raise HTTPException(502, str(e)) from e
+    found, missing = [], []
+    for it in items:
+        rows = _match_recommendation(body.source, it)
+        (found if rows else missing).append({**it, "matches": rows})
+    return {"found": found, "missing": missing, "cost": usage.get("cost")}
 
 
 # ---------------------------------------------------------------- works
@@ -249,6 +389,7 @@ async def delete_work(work_id: str) -> dict:
         converter.stop(v["id"])
         db.execute("DELETE FROM variant_chunks WHERE variant_id=?", (v["id"],))
     db.execute("DELETE FROM variants WHERE work_id=?", (work_id,))
+    db.execute("DELETE FROM pron_dict WHERE work_id=?", (work_id,))
     db.execute("DELETE FROM works WHERE id=?", (work_id,))
     _work_path(work_id).unlink(missing_ok=True)
     return {"deleted": work_id}
@@ -360,6 +501,64 @@ async def llm_models() -> list[dict]:
         out.sort(key=lambda m: m["id"])
         _models_cache.update(at=time.time(), data=out)
     return _models_cache["data"]
+
+
+# ---------------------------------------------------------------- reading corrections
+
+
+class PronBody(BaseModel):
+    work_id: str = Field(default="", max_length=100)  # "" applies to every work
+    surface: str = Field(min_length=1, max_length=60)
+    reading: str = Field(min_length=1, max_length=120)
+
+
+@app.get("/api/pron")
+def list_pron(work_id: str | None = None) -> list[dict]:
+    """Corrections for one work (its own plus the global ones), or all of them."""
+    if work_id is None:
+        return db.query(
+            "SELECT p.*, w.title FROM pron_dict p LEFT JOIN works w ON w.id = p.work_id"
+            " ORDER BY p.work_id, p.surface"
+        )
+    return db.query(
+        "SELECT * FROM pron_dict WHERE work_id IN ('', ?) ORDER BY work_id, surface", (work_id,)
+    )
+
+
+@app.post("/api/pron")
+def add_pron(body: PronBody) -> dict:
+    if body.work_id:
+        _work_row(body.work_id)
+    db.execute(
+        "INSERT INTO pron_dict (work_id, surface, reading, created_at) VALUES (?,?,?,?)"
+        " ON CONFLICT (work_id, surface) DO UPDATE SET reading=excluded.reading",
+        (body.work_id, body.surface.strip(), body.reading.strip(), time.time()),
+    )
+    return db.one(
+        "SELECT * FROM pron_dict WHERE work_id=? AND surface=?", (body.work_id, body.surface.strip())
+    )
+
+
+@app.delete("/api/pron/{pid}")
+def delete_pron(pid: int) -> dict:
+    db.execute("DELETE FROM pron_dict WHERE id=?", (pid,))
+    return {"deleted": pid}
+
+
+class PronSuggestBody(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    model: str = Field(min_length=1, max_length=200)
+
+
+@app.post("/api/pron/suggest")
+async def suggest_pron(body: PronSuggestBody) -> dict:
+    if not settings.openrouter_api_key:
+        raise HTTPException(400, "OPENROUTER_API_KEY が設定されていません")
+    try:
+        items, usage = await llm.suggest_readings(body.text, body.model)
+    except llm.LLMError as e:
+        raise HTTPException(502, str(e)) from e
+    return {"items": items, "cost": usage.get("cost")}
 
 
 # ---------------------------------------------------------------- TTS

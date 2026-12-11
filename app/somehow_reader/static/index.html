@@ -28,14 +28,13 @@
     <ul id="library-list" class="cards"></ul>
   </section>
 
-  <!-- search -->
+  <!-- search & browse -->
   <section id="view-search" class="view" hidden>
     <h1>作品を探す</h1>
-    <form id="search-form" class="row">
+    <div class="row">
       <label><input type="radio" name="source" value="aozora" checked> 青空文庫</label>
       <label><input type="radio" name="source" value="gutenberg"> Project Gutenberg</label>
-      <input id="search-q" type="search" placeholder="作品名・著者名（ひらがな可）" autofocus>
-      <select id="search-lang" hidden>
+      <select id="search-lang" hidden title="言語">
         <option value="">全言語</option>
         <option value="en" selected>英語</option>
         <option value="fr">フランス語</option>
@@ -43,11 +42,57 @@
         <option value="ja">日本語</option>
         <option value="zh">中国語</option>
       </select>
-      <button type="submit">検索</button>
-    </form>
-    <p class="muted small" id="catalog-info"></p>
+      <span class="muted small" id="catalog-info"></span>
+    </div>
+    <nav class="tabs" id="browse-tabs">
+      <button data-tab="keyword" class="active">キーワード</button>
+      <button data-tab="persons" data-src="aozora">作家から</button>
+      <button data-tab="titles" data-src="aozora">作品名から</button>
+      <button data-tab="ndc" data-src="aozora">分類から</button>
+      <button data-tab="shelves" data-src="gutenberg">書棚から</button>
+      <button data-tab="ai">AI に相談</button>
+    </nav>
+
+    <div class="tab-pane" data-pane="keyword">
+      <form id="search-form" class="row">
+        <input id="search-q" type="search" placeholder="作品名・著者名（ひらがな可）">
+        <button type="submit">検索</button>
+      </form>
+    </div>
+    <div class="tab-pane" data-pane="persons" hidden>
+      <div class="kana-rows" id="person-rows"></div>
+      <label class="small"><input type="checkbox" id="person-translators"> 翻訳者で探す</label>
+      <ul class="index-list" id="person-list"></ul>
+    </div>
+    <div class="tab-pane" data-pane="titles" hidden>
+      <div class="kana-rows" id="title-rows"></div>
+    </div>
+    <div class="tab-pane" data-pane="ndc" hidden>
+      <ul class="index-list" id="ndc-list"></ul>
+    </div>
+    <div class="tab-pane" data-pane="shelves" hidden>
+      <input id="shelf-filter" type="search" placeholder="書棚の名前で絞り込む（例: Science, Gothic）">
+      <ul class="index-list" id="shelf-list"></ul>
+    </div>
+    <div class="tab-pane" data-pane="ai" hidden>
+      <form id="ai-form">
+        <textarea id="ai-request" rows="3" placeholder="読みたい方向性を書いてください。例：寝る前に聞ける、短くて静かな話。怖すぎない怪談でもよい。"></textarea>
+        <div class="row">
+          <input id="ai-model" list="cv-models" title="モデル">
+          <button type="submit" id="ai-submit">お勧めを聞く</button>
+          <button type="button" id="ai-more" hidden>ほかにも</button>
+          <span class="muted small" id="ai-info"></span>
+        </div>
+      </form>
+      <ul class="recs" id="ai-results"></ul>
+    </div>
+
+    <h2 id="results-title" hidden></h2>
     <table id="search-results" class="results"></table>
-    <p id="search-more" class="muted small" hidden>件数が多いため一部だけ表示しています。語を足して絞り込んでください。</p>
+    <div class="row">
+      <span id="search-count" class="muted small"></span>
+      <button id="search-more" type="button" hidden>さらに表示</button>
+    </div>
   </section>
 
   <!-- settings -->
@@ -109,6 +154,15 @@
     </form>
     <ul id="voice-list" class="voices"></ul>
 
+    <h2>読みの補正</h2>
+    <p class="muted small">読み上げのときだけ、表記を読みに置き換えます。本文を選択して「読みを直す」からも登録できます。</p>
+    <form id="pron-global" class="row">
+      <input id="pg-surface" placeholder="表記（例：蟋蟀）" required>
+      <input id="pg-reading" placeholder="読み（例：こおろぎ）" required>
+      <button type="submit">すべての作品に登録</button>
+    </form>
+    <table id="pron-all" class="results small"></table>
+
     <h2>状態</h2>
     <pre id="status-detail" class="small"></pre>
   </section>
@@ -121,6 +175,7 @@
         <div id="r-author" class="muted"></div>
       </div>
       <div class="reader-tools">
+        <button id="r-toc" type="button">目次</button>
         <select id="r-view" title="表示する本文"></select>
         <button id="r-convert" type="button">現代語訳・翻訳…</button>
         <button id="r-vertical" type="button" title="縦書き">縦</button>
@@ -140,8 +195,54 @@
   <span id="p-pos" class="pos"></span>
   <label class="rate">速さ <input id="p-rate" type="range" min="0.7" max="2" step="0.05" value="1"> <span id="p-rate-v">1.00</span></label>
   <select id="p-voice" title="声"></select>
+  <button id="p-pron" title="今の文の読みを直す">読みを直す</button>
   <span id="p-msg" class="msg"></span>
 </footer>
+
+<button id="sel-pron" class="floating" type="button" hidden>読みを直す</button>
+
+<dialog id="toc-dialog">
+  <form method="dialog">
+    <h2>目次</h2>
+    <ul id="toc-list" class="toc"></ul>
+    <p id="toc-empty" class="muted small" hidden>この本文には見出しがありません。</p>
+    <div class="dialog-buttons"><button value="cancel">閉じる</button></div>
+  </form>
+</dialog>
+
+<dialog id="pron-dialog">
+  <form method="dialog" id="pron-form">
+    <h2>読みを直す</h2>
+    <div class="small muted">読み上げに送る文（補正後）</div>
+    <div id="pr-sentence" class="speech-preview"></div>
+    <div class="form-grid">
+      <label for="pr-surface">表記</label>
+      <input id="pr-surface" required>
+      <label for="pr-reading">読み（ひらがな）</label>
+      <input id="pr-reading" required>
+      <label for="pr-scope">範囲</label>
+      <select id="pr-scope">
+        <option value="work">この作品だけ</option>
+        <option value="">すべての作品</option>
+      </select>
+      <span></span>
+      <div class="row">
+        <button type="button" id="pr-listen">試聴</button>
+        <button type="button" id="pr-save">登録</button>
+        <span id="pr-msg" class="muted small"></span>
+      </div>
+    </div>
+    <h3>AI に難読語を探してもらう</h3>
+    <div class="row">
+      <button type="button" id="pr-suggest">この段落を調べる</button>
+      <span class="muted small">設定のモデル（変換と同じ）を使います</span>
+    </div>
+    <ul id="pr-suggestions" class="variants"></ul>
+    <h3>この作品で使う補正</h3>
+    <ul id="pr-list" class="variants"></ul>
+    <div class="dialog-buttons"><button value="cancel">閉じる</button></div>
+  </form>
+</dialog>
 
 <dialog id="convert-dialog">
   <form method="dialog" id="convert-form">

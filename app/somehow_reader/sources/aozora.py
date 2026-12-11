@@ -20,12 +20,20 @@ def to_hiragana(s: str) -> str:
     return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in s)
 
 
-def parse_catalog(zip_bytes: bytes) -> list[dict]:
-    """One row per work (the CSV has one row per work x person)."""
+def person_name(sei: str, mei: str) -> str:
+    # foreign names are written in katakana; keep a space between the parts like the library does
+    if mei and re.fullmatch(r"[ァ-ヶー・＝=]+", sei + mei):
+        return f"{sei} {mei}"
+    return f"{sei}{mei}"
+
+
+def parse_catalog(zip_bytes: bytes) -> tuple[list[dict], list[dict]]:
+    """Works (one row each) and persons (one row per work x person, as in the CSV)."""
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         name = next(n for n in zf.namelist() if n.endswith(".csv"))
         text = zf.read(name).decode("utf-8-sig")
     works: dict[str, dict] = {}
+    persons: list[dict] = []
     for row in csv.DictReader(io.StringIO(text)):
         wid = row["作品ID"]
         w = works.get(wid)
@@ -45,7 +53,17 @@ def parse_catalog(zip_bytes: bytes) -> list[dict]:
                 "card_url": row["図書カードURL"],
                 "published": row["公開日"],
             }
-        person = f"{row['姓']}{row['名']}"
+        person = person_name(row["姓"], row["名"])
+        persons.append(
+            {
+                "work_id": wid,
+                "name": person,
+                "yomi": to_hiragana(f"{row['姓読み']}{row['名読み']}"),
+                "role": row["役割フラグ"],
+                "born": row["生年月日"][:4],
+                "died": row["没年月日"][:4],
+            }
+        )
         if row["役割フラグ"] == "著者":
             w["authors"].append(person)
             w["author_yomi"].append(f"{row['姓読み']}{row['名読み']}")
@@ -71,7 +89,47 @@ def parse_catalog(zip_bytes: bytes) -> list[dict]:
                 "published": w["published"],
             }
         )
-    return out
+    listed = {w["work_id"] for w in out}
+    return out, [p for p in persons if p["work_id"] in listed]
+
+
+# NDC (Nippon Decimal Classification) labels for the codes that are common in Aozora Bunko
+_NDC_CLASS = {
+    "0": "総記", "1": "哲学・宗教", "2": "歴史・地理", "3": "社会科学", "4": "自然科学",
+    "5": "技術・家政", "6": "産業", "7": "芸術・スポーツ", "8": "言語", "9": "文学",
+}
+_NDC_LABELS = {
+    "121": "日本思想", "210": "日本史", "222": "中国史", "289": "伝記", "291": "日本の地理・紀行",
+    "312": "政治史", "367": "家族・女性", "451": "気象", "596": "料理", "712": "彫刻",
+    "721": "日本画", "751": "陶芸", "770": "演劇", "771": "劇場・演出", "772": "演劇史",
+    "774": "歌舞伎", "775": "各種の演劇", "778": "映画", "779": "大衆演芸", "786": "野外活動",
+    "787": "釣り・狩猟", "901": "文学理論", "910": "日本文学（総記）", "911": "日本の詩歌",
+    "912": "日本の戯曲", "913": "日本の小説・物語", "914": "日本の評論・随筆", "915": "日本の日記・書簡・紀行",
+    "916": "日本の記録・ルポルタージュ", "917": "箴言・アフォリズム", "918": "日本文学の作品集", "919": "漢詩文",
+}
+_NDC_LANG = {"2": "中国", "3": "英米", "4": "ドイツ", "5": "フランス", "6": "スペイン", "7": "イタリア", "8": "ロシア", "9": "その他の国の"}
+_NDC_FORM = {"1": "詩", "2": "戯曲", "3": "小説・物語", "4": "評論・随筆", "5": "日記・書簡・紀行", "6": "記録", "7": "箴言", "8": "作品集", "9": "その他"}
+
+
+def ndc_label(code: str) -> str:
+    kids = code.startswith("K")
+    c = code.lstrip("K")
+    if c in _NDC_LABELS:
+        label = _NDC_LABELS[c]
+    elif c.startswith("9") and c[1] in _NDC_LANG and c[2] == "0":
+        label = f"{_NDC_LANG[c[1]]}文学"
+    elif c.startswith("9") and c[1] in _NDC_LANG and c[2] in _NDC_FORM:
+        label = f"{_NDC_LANG[c[1]]}文学の{_NDC_FORM[c[2]]}"
+    else:
+        label = _NDC_CLASS.get(c[:1], "")
+    return ("児童書：" if kids else "") + label
+
+
+KANA_ROWS = {
+    "あ": "あいうえおぁぃぅぇぉゔ", "か": "かきくけこがぎぐげご", "さ": "さしすせそざじずぜぞ",
+    "た": "たちつてとだぢづでどっ", "な": "なにぬねの", "は": "はひふへほばびぶべぼぱぴぷぺぽ",
+    "ま": "まみむめも", "や": "やゆよゃゅょ", "ら": "らりるれろ", "わ": "わをんゐゑ",
+}
 
 
 def extract_text(zip_bytes: bytes, encoding_hint: str = "") -> str:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import json
 import re
 import time
 
@@ -107,7 +108,7 @@ class LLMError(Exception):
     pass
 
 
-async def chat(model: str, system: str, user: str) -> tuple[str, dict]:
+async def chat(model: str, system: str, user: str, temperature: float = 0.3) -> tuple[str, dict]:
     if not settings.openrouter_api_key:
         raise LLMError("OPENROUTER_API_KEY が設定されていません")
     async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=20)) as client:
@@ -124,7 +125,7 @@ async def chat(model: str, system: str, user: str) -> tuple[str, dict]:
                         {"role": "system", "content": system},
                         {"role": "user", "content": user},
                     ],
-                    "temperature": 0.3,
+                    "temperature": temperature,
                     "usage": {"include": True},
                 },
             )
@@ -257,3 +258,71 @@ def variant_document(doc: Document, variant: dict, chunk_rows: list[dict]) -> Do
         blocks.extend(out)
     title = f"{doc.title}（{MODES[variant['mode']]['label']}）"
     return Document(title=title, author=doc.author, lang="ja", blocks=blocks, colophon=doc.colophon)
+
+
+# ---------------------------------------------------------------- recommendations
+
+RECOMMEND_SOURCES = {
+    "aozora": (
+        "青空文庫（日本の著作権切れ作品を中心とする電子図書館。翻訳作品も一部ある）",
+        "作品名と著者名は青空文庫での表記（日本語）で書いてください。",
+    ),
+    "gutenberg": (
+        "Project Gutenberg（主に英語圏の著作権切れ作品の電子図書館。他言語の作品もある）",
+        "作品名と著者名は Project Gutenberg での原語の表記（英語の作品なら英語）で書いてください。",
+    ),
+}
+
+
+def parse_json_object(text: str) -> dict:
+    m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        raise LLMError("JSON が返りませんでした")
+    try:
+        return json.loads(m.group(0))
+    except json.JSONDecodeError as e:
+        raise LLMError(f"JSON を解釈できませんでした: {e}") from e
+
+
+async def recommend(source: str, request: str, model: str, exclude: list[str]) -> tuple[list[dict], dict]:
+    lib, naming = RECOMMEND_SOURCES[source]
+    system = (
+        f"あなたは{lib}に詳しい司書です。利用者の希望に合う作品を、実際にそこで公開されているものから選んで勧めます。\n"
+        "- 12 作品ほど挙げます。有名作に偏らず、希望に沿うなら知られざる良作も混ぜてください。\n"
+        f"- {naming}\n"
+        "- 公開されているか自信のない作品は挙げないでください。\n"
+        "- reason は、その作品が希望にどう合うかを日本語で 1〜2 文で書きます。\n"
+        "- 日本語の作品名には、読みをひらがなで yomi に書きます（照合に使います）。\n"
+        '- 出力は JSON だけにします: {"items": [{"title": "...", "yomi": "...", "author": "...", "reason": "..."}]}'
+    )
+    user = f"希望: {request.strip()}"
+    if exclude:
+        user += "\n\n次の作品はすでに挙がったので除いてください: " + "、".join(exclude[:60])
+    text, usage = await chat(model, system, user, temperature=0.7)
+    items = parse_json_object(text).get("items") or []
+    out = []
+    for it in items:
+        if isinstance(it, dict) and it.get("title"):
+            out.append({k: str(it.get(k) or "").strip() for k in ("title", "yomi", "author", "reason")})
+    return out, usage
+
+
+async def suggest_readings(text: str, model: str) -> tuple[list[dict], dict]:
+    system = (
+        "あなたは日本語の朗読の指導者です。音声合成は難読語・当て字・古い言い回しの漢字を読み誤りやすいので、"
+        "渡された文章の中から、音声合成が読み誤りそうな語を選び、文脈に合った読みをひらがなで示してください。\n"
+        "- surface は文章中の表記をそのまま（前後の送り仮名も含めて、文中に現れる形で）書きます。\n"
+        "- 一般的な常用漢字の語など、誤読の心配がない語は挙げません。多くても 15 語までにします。\n"
+        '- 出力は JSON だけにします: {"items": [{"surface": "蟋蟀", "reading": "こおろぎ", "note": "短い説明"}]}'
+    )
+    out_text, usage = await chat(model, system, text, temperature=0.2)
+    items = parse_json_object(out_text).get("items") or []
+    out = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        surface = str(it.get("surface") or "").strip()
+        reading = str(it.get("reading") or "").strip()
+        if surface and reading and surface in text and surface != reading:
+            out.append({"surface": surface, "reading": reading, "note": str(it.get("note") or "")})
+    return out, usage

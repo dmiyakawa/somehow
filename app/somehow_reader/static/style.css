@@ -21,6 +21,7 @@
   }
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body {
   margin: 0;
   background: var(--bg);
@@ -137,3 +138,28 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
 .variants li { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); font-size: .9em; }
 .variants li .info { flex: 1; }
 .dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+.tabs { display: flex; gap: 4px; flex-wrap: wrap; margin: 12px 0; border-bottom: 1px solid var(--line); }
+.tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 6px 12px; color: var(--muted); }
+.tabs button.active { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+.tab-pane { margin-bottom: 12px; }
+.kana-rows { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 8px; }
+.kana-rows button { min-width: 2.6em; }
+.kana-rows button.active, .index-list li.active a { background: var(--hl); }
+.index-list { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 2px 12px; max-height: 360px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; padding: 8px; background: var(--paper); }
+.index-list:empty { display: none; }
+.index-list a { text-decoration: none; display: block; padding: 2px 4px; border-radius: 4px; }
+.index-list .n { color: var(--muted); font-size: .8em; margin-left: 4px; }
+#ai-request { width: 100%; }
+#ai-model { width: 22em; }
+.recs { list-style: none; padding: 0; }
+.recs li { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin-bottom: 8px; }
+.recs .reason { margin: 4px 0; }
+.recs .missing { opacity: .6; }
+.toc { list-style: none; padding: 0; max-height: 60vh; overflow-y: auto; }
+.toc li a { display: block; padding: 4px 6px; text-decoration: none; border-radius: 4px; }
+.toc li a:hover { background: var(--hl); }
+.toc li.l3 a { padding-left: 2em; }
+.speech-preview { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 4px 0 12px; }
+.speech-preview mark { background: var(--hl); color: inherit; }
+.floating { position: absolute; z-index: 20; font-size: .85em; box-shadow: 0 2px 6px rgba(0,0,0,.2); }

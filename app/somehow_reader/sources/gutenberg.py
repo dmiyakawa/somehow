@@ -42,6 +42,9 @@ def parse_catalog(gz_bytes: bytes) -> list[dict]:
                 "author": display_author(row["Authors"]),
                 "lang": row["Language"],
                 "subjects": row["Subjects"],
+                "bookshelves": "; ".join(
+                    b.strip().removeprefix("Category: ") for b in row.get("Bookshelves", "").split(";") if b.strip()
+                ),
                 "issued": row["Issued"],
             }
         )
