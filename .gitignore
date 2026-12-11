@@ -7,3 +7,4 @@ app/.venv/
 __pycache__/
 *.egg-info/
 tts/voices/
+.local/
