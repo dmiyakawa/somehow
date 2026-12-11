@@ -1,0 +1,39 @@
+# Somehow Reader
+#   GPU TTS in a container (needs nvidia-container-toolkit):  docker compose --profile gpu up -d
+#   TTS on the host instead (see README):                      docker compose -f compose.yaml -f compose.host-tts.yaml up -d
+services:
+  app:
+    build: ./app
+    image: somehow-reader-app
+    restart: unless-stopped
+    user: "${UID:-1000}:${GID:-1000}"
+    ports:
+      - "127.0.0.1:${APP_PORT:-8770}:8770"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TTS_URL: ${TTS_URL:-http://tts:8771}
+    volumes:
+      - ./data:/data
+
+  tts:
+    profiles: ["gpu"]
+    build: ./tts
+    image: somehow-reader-tts
+    restart: unless-stopped
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      TTS_CHECKPOINT: ${TTS_CHECKPOINT:-Aratako/Irodori-TTS-v4.1-Small}
+      TTS_PRECISION: ${TTS_PRECISION:-bf16}
+      HOME: /tmp
+    volumes:
+      - ${HF_CACHE_DIR:-~/.cache/huggingface}:/hf
+      - ./data/voices:/voices
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

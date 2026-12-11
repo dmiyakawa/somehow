@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Somehow Reader</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#/library">Somehow Reader</a>
+  <nav>
+    <a href="#/library" data-nav="library">書棚</a>
+    <a href="#/search" data-nav="search">作品を探す</a>
+    <a href="#/settings" data-nav="settings">声と設定</a>
+  </nav>
+  <div class="status">
+    <span id="st-tts" class="dot" title="TTS">TTS</span>
+    <span id="st-llm" class="dot" title="OpenRouter">LLM</span>
+  </div>
+</header>
+
+<main>
+  <!-- library -->
+  <section id="view-library" class="view">
+    <h1>書棚</h1>
+    <p id="library-empty" class="muted" hidden>まだ作品がありません。「作品を探す」から追加してください。</p>
+    <ul id="library-list" class="cards"></ul>
+  </section>
+
+  <!-- search -->
+  <section id="view-search" class="view" hidden>
+    <h1>作品を探す</h1>
+    <form id="search-form" class="row">
+      <label><input type="radio" name="source" value="aozora" checked> 青空文庫</label>
+      <label><input type="radio" name="source" value="gutenberg"> Project Gutenberg</label>
+      <input id="search-q" type="search" placeholder="作品名・著者名（ひらがな可）" autofocus>
+      <select id="search-lang" hidden>
+        <option value="">全言語</option>
+        <option value="en" selected>英語</option>
+        <option value="fr">フランス語</option>
+        <option value="de">ドイツ語</option>
+        <option value="ja">日本語</option>
+        <option value="zh">中国語</option>
+      </select>
+      <button type="submit">検索</button>
+    </form>
+    <p class="muted small" id="catalog-info"></p>
+    <table id="search-results" class="results"></table>
+    <p id="search-more" class="muted small" hidden>件数が多いため一部だけ表示しています。語を足して絞り込んでください。</p>
+  </section>
+
+  <!-- settings -->
+  <section id="view-settings" class="view" hidden>
+    <h1>声と設定</h1>
+    <h2>読み上げ</h2>
+    <div class="form-grid">
+      <label for="set-voice">声</label>
+      <select id="set-voice"></select>
+      <label for="set-caption">声の説明（声を選ばないとき）</label>
+      <textarea id="set-caption" rows="2"></textarea>
+      <label for="set-steps">生成ステップ数</label>
+      <select id="set-steps">
+        <option value="">既定（高品質）</option>
+        <option value="16">16（速い）</option>
+        <option value="8">8（最速）</option>
+      </select>
+      <label for="set-seed">シード</label>
+      <input id="set-seed" type="number" value="1234">
+      <label for="set-ruby">ルビを読みに使う</label>
+      <select id="set-ruby">
+        <option value="auto">自動（新仮名の作品だけ）</option>
+        <option value="on">常に使う</option>
+        <option value="off">使わない</option>
+      </select>
+      <label for="set-prefetch">先読みする文の数</label>
+      <input id="set-prefetch" type="number" min="1" max="10" value="3">
+    </div>
+
+    <h2>声を作る</h2>
+    <p class="muted small">声の説明から見本を 1 本作り、それを参照音声として以降の読み上げに使います。文ごとに声が変わるのを防げます。</p>
+    <form id="voice-design" class="form-grid">
+      <label for="vd-name">名前</label>
+      <input id="vd-name" required value="朗読（女性・落ち着き）">
+      <label for="vd-caption">声の説明</label>
+      <textarea id="vd-caption" rows="2" required>落ち着いた声の女性が、聞き取りやすく穏やかに朗読している。</textarea>
+      <label for="vd-presets">例</label>
+      <select id="vd-presets">
+        <option value="">（例から選ぶ）</option>
+        <option>落ち着いた声の女性が、聞き取りやすく穏やかに朗読している。</option>
+        <option>低く渋い声の年配の男性が、ゆったりと語り聞かせている。</option>
+        <option>明るく若い女性の声で、はきはきと朗読している。</option>
+        <option>穏やかな若い男性の声で、淡々と本を読み上げている。</option>
+      </select>
+      <label for="vd-sample">見本の文</label>
+      <input id="vd-sample" value="むかしむかし、ある山のふもとの小さな村に、ひとりのおじいさんが住んでいました。">
+      <label for="vd-seed">シード（空欄でランダム）</label>
+      <input id="vd-seed" type="number">
+      <span></span>
+      <button type="submit">作成</button>
+    </form>
+    <form id="voice-upload" class="form-grid">
+      <label for="vu-name">参照音声から作る</label>
+      <input id="vu-name" placeholder="名前" required>
+      <label for="vu-file">音声ファイル</label>
+      <input id="vu-file" type="file" accept="audio/*" required>
+      <span></span>
+      <button type="submit">アップロード</button>
+    </form>
+    <ul id="voice-list" class="voices"></ul>
+
+    <h2>状態</h2>
+    <pre id="status-detail" class="small"></pre>
+  </section>
+
+  <!-- reader -->
+  <section id="view-reader" class="view" hidden>
+    <div class="reader-head">
+      <div class="titles">
+        <div id="r-title" class="r-title"></div>
+        <div id="r-author" class="muted"></div>
+      </div>
+      <div class="reader-tools">
+        <select id="r-view" title="表示する本文"></select>
+        <button id="r-convert" type="button">現代語訳・翻訳…</button>
+        <button id="r-vertical" type="button" title="縦書き">縦</button>
+        <button id="r-smaller" type="button" title="文字を小さく">小</button>
+        <button id="r-larger" type="button" title="文字を大きく">大</button>
+      </div>
+    </div>
+    <div id="r-progress" class="variant-progress" hidden></div>
+    <article id="r-text" class="text"></article>
+  </section>
+</main>
+
+<footer id="player" class="player" hidden>
+  <button id="p-prev" title="前の文（←）">⏮</button>
+  <button id="p-play" class="play" title="再生／一時停止（Space）">▶</button>
+  <button id="p-next" title="次の文（→）">⏭</button>
+  <span id="p-pos" class="pos"></span>
+  <label class="rate">速さ <input id="p-rate" type="range" min="0.7" max="2" step="0.05" value="1"> <span id="p-rate-v">1.00</span></label>
+  <select id="p-voice" title="声"></select>
+  <span id="p-msg" class="msg"></span>
+</footer>
+
+<dialog id="convert-dialog">
+  <form method="dialog" id="convert-form">
+    <h2>現代語訳・翻訳・要約</h2>
+    <p class="muted small">OpenRouter 経由で本文を分割して処理します。処理済みの部分から読めます。</p>
+    <div class="form-grid">
+      <label for="cv-mode">種類</label>
+      <select id="cv-mode"></select>
+      <label for="cv-model">モデル</label>
+      <div>
+        <input id="cv-model" list="cv-models" required>
+        <datalist id="cv-models"></datalist>
+        <div id="cv-price" class="muted small"></div>
+      </div>
+      <label for="cv-inst">追加の指示</label>
+      <textarea id="cv-inst" rows="2" placeholder="例：子供にも分かる言葉で／登場人物の名前は原語のカタカナ表記で"></textarea>
+      <span></span>
+      <div id="cv-estimate" class="muted small"></div>
+    </div>
+    <h3>この作品の変換</h3>
+    <ul id="cv-variants" class="variants"></ul>
+    <div class="dialog-buttons">
+      <button value="cancel" formnovalidate>閉じる</button>
+      <button id="cv-start" value="start">開始</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

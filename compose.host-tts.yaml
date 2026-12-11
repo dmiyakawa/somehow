@@ -1,0 +1,10 @@
+# Use the TTS server running on the host (scripts/run-host-tts.sh) instead of the tts container.
+# The app joins the host network so that it can reach 127.0.0.1:8771; it still listens on 127.0.0.1 only.
+services:
+  app:
+    network_mode: host
+    ports: !reset []
+    environment:
+      APP_HOST: 127.0.0.1
+      APP_PORT: ${APP_PORT:-8770}
+      TTS_URL: http://127.0.0.1:8771

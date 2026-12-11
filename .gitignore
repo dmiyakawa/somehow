@@ -1,0 +1,9 @@
+.env
+.openrouter.key
+data/
+app/data/
+.venv/
+app/.venv/
+__pycache__/
+*.egg-info/
+tts/voices/
